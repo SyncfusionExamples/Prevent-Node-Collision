@@ -1,196 +1,174 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ButtonComponent, RadioButtonComponent } from '@syncfusion/ej2-react-buttons';
 import {
   DiagramComponent,
+  Inject,
+  SelectorConstraints,
+  SnapConstraints,
+  UndoRedo,
+  type IDraggingEventArgs,
   type NodeModel,
+  type NodeOverlapMode,
 } from '@syncfusion/ej2-react-diagrams';
+import { createFloorPlan, FLOOR, ITEM_NAMES } from './floorPlan';
 import './App.css';
 
-type OverlapMode = 'None' | 'Revert' | 'Restrict';
-type ExampleTab = 'individual' | 'groups';
-
-const individualNodes: NodeModel[] = [
-  {
-    id: 'moving-node',
-    offsetX: 310,
-    offsetY: 235,
-    width: 150,
-    height: 82,
-    style: { fill: '#E8F1FF', strokeColor: '#3674D9', strokeWidth: 2 },
-    annotations: [{ content: 'Drag me', style: { color: '#183B70', bold: true } }],
-  },
-  {
-    id: 'obstacle-node',
-    offsetX: 550,
-    offsetY: 235,
-    width: 150,
-    height: 82,
-    style: { fill: '#F3F4F6', strokeColor: '#697586', strokeWidth: 2 },
-    annotations: [{ content: 'Stationary node', style: { color: '#344054', bold: true } }],
-  },
+const MODES: { value: NodeOverlapMode; description: string }[] = [
+  { value: 'None', description: 'Items can be placed on top of each other.' },
+  { value: 'Restrict', description: 'An item stops at the nearest free position while you drag it.' },
+  { value: 'Revert', description: 'An item dropped on another one goes back to where it started.' },
 ];
 
-const groupNodes: NodeModel[] = [
-  {
-    id: 'group-one',
-    children: ['group-one-a', 'group-one-b'],
-    padding: { left: 18, right: 18, top: 18, bottom: 18 },
-    style: { fill: '#F7FAFF', strokeColor: '#3674D9', strokeWidth: 2 },
-  },
-  {
-    id: 'group-one-a',
-    offsetX: 280,
-    offsetY: 220,
-    width: 112,
-    height: 64,
-    style: { fill: '#E8F1FF', strokeColor: '#3674D9', strokeWidth: 1.5 },
-    annotations: [{ content: 'Group A · 1', style: { color: '#183B70' } }],
-  },
-  {
-    id: 'group-one-b',
-    offsetX: 280,
-    offsetY: 310,
-    width: 112,
-    height: 64,
-    style: { fill: '#E8F1FF', strokeColor: '#3674D9', strokeWidth: 1.5 },
-    annotations: [{ content: 'Group A · 2', style: { color: '#183B70' } }],
-  },
-  {
-    id: 'group-two',
-    children: ['group-two-a', 'group-two-b'],
-    padding: { left: 18, right: 18, top: 18, bottom: 18 },
-    style: { fill: '#FFFAF2', strokeColor: '#D58A16', strokeWidth: 2 },
-  },
-  {
-    id: 'group-two-a',
-    offsetX: 570,
-    offsetY: 220,
-    width: 112,
-    height: 64,
-    style: { fill: '#FFF1D6', strokeColor: '#D58A16', strokeWidth: 1.5 },
-    annotations: [{ content: 'Group B · 1', style: { color: '#70420A' } }],
-  },
-  {
-    id: 'group-two-b',
-    offsetX: 570,
-    offsetY: 310,
-    width: 112,
-    height: 64,
-    style: { fill: '#FFF1D6', strokeColor: '#D58A16', strokeWidth: 1.5 },
-    annotations: [{ content: 'Group B · 2', style: { color: '#70420A' } }],
-  },
-];
-
-const modeDescriptions: Record<OverlapMode, string> = {
-  None: 'Nodes can overlap. This is the default drag behavior.',
-  Revert: 'A node returns to its starting position if dropped on another node.',
-  Restrict: 'A node stops at the edge of another node while you drag.',
+const pageSettings = {
+  ...FLOOR,
+  boundaryConstraints: 'Page' as const,
+  background: { color: '#FFFFFF' },
 };
+const snapSettings = { constraints: SnapConstraints.None };
+const selectedItems = {
+  constraints: SelectorConstraints.All & ~(SelectorConstraints.ResizeAll | SelectorConstraints.Rotate),
+};
+
+/** Returns the pairs of items that overlap. Edges that only touch are not an overlap. */
+function findOverlaps(diagram: DiagramComponent): string[] {
+  const items = Object.keys(ITEM_NAMES).map((id) => ({
+    name: ITEM_NAMES[id],
+    bounds: (diagram.getObject(id) as NodeModel).wrapper!.bounds,
+  }));
+  return items.flatMap((a, index) =>
+    items
+      .slice(index + 1)
+      .filter(({ bounds: b }) =>
+        Math.min(a.bounds.right, b.right) - Math.max(a.bounds.left, b.left) > 0.05 &&
+        Math.min(a.bounds.bottom, b.bottom) - Math.max(a.bounds.top, b.top) > 0.05)
+      .map((b) => `${a.name} and ${b.name}`),
+  );
+}
 
 export default function App() {
   const diagramRef = useRef<DiagramComponent | null>(null);
-  const [activeTab, setActiveTab] = useState<ExampleTab>('individual');
-  const [mode, setMode] = useState<OverlapMode>('None');
-  const nodes = activeTab === 'individual' ? individualNodes : groupNodes;
+  const [mode, setMode] = useState<NodeOverlapMode>('Restrict');
+  const [plan, setPlan] = useState(() => ({ version: 0, nodes: createFloorPlan() }));
+  const [overlaps, setOverlaps] = useState<string[]>([]);
+  const [reverted, setReverted] = useState(false);
+
+  const fitFloor = useCallback(() => {
+    // Without the reset, a new zoom is not drawn when the scroll offset stays the same (seen in 36.1.32).
+    diagramRef.current?.reset();
+    diagramRef.current?.fitToPage({
+      mode: 'Page',
+      region: 'PageSettings',
+      canZoomIn: true,
+      margin: { left: 12, right: 12, top: 12, bottom: 12 },
+    });
+  }, []);
 
   useEffect(() => {
-    const diagram = diagramRef.current;
-    if (diagram) {
-      diagram.nodeOverlapMode = mode;
-      diagram.dataBind();
+    // The diagram updates its own size 300 ms after the window is resized, so fit the floor after that.
+    let timer = 0;
+    const onResize = () => {
+      clearTimeout(timer);
+      timer = window.setTimeout(fitFloor, 350);
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [fitFloor]);
+
+  // The positions are final only after the event is completed.
+  const checkOverlaps = useCallback(() => {
+    setTimeout(() => {
+      if (diagramRef.current) {
+        setOverlaps(findOverlaps(diagramRef.current));
+      }
+    });
+  }, []);
+
+  const onPositionChange = useCallback((args: IDraggingEventArgs) => {
+    if (args.state === 'Start') {
+      setReverted(false);
+    } else if (args.state === 'Completed') {
+      // A reverted drag is completed with the same old and new position.
+      setReverted(
+        diagramRef.current?.nodeOverlapMode === 'Revert' &&
+        args.oldValue.offsetX === args.newValue.offsetX &&
+        args.oldValue.offsetY === args.newValue.offsetY,
+      );
+      checkOverlaps();
     }
-  }, [mode, activeTab]);
+  }, [checkOverlaps]);
+
+  const reset = () => {
+    setPlan(({ version }) => ({ version: version + 1, nodes: createFloorPlan() }));
+    setOverlaps([]);
+    setReverted(false);
+  };
 
   return (
-    <main className="app-shell">
-      <header className="topbar">
-        <div className="brand-mark" aria-hidden="true">D</div>
-        <div>
-          <p className="eyebrow">INTERACTION DEMO</p>
-          <h1>Node overlap prevention</h1>
-        </div>
-        <span className="feature-badge">Diagram</span>
+    <main className="planner">
+      <header>
+        <h1>Prevent Node Collision</h1>
+        <p>
+          Arrange desks and furniture on an office floor. Drag an item towards another one,
+          or select it and use the arrow keys.
+        </p>
       </header>
 
-      <section className="intro" aria-labelledby="page-title">
-        <div>
-          <p className="eyebrow">KEEP YOUR DIAGRAMS CLEAR</p>
-          <h2 id="page-title">Control how nodes meet</h2>
-          <p className="intro-copy">
-            Drag a node toward another to explore overlap behavior. Switch modes
-            at any time, or try moving grouped nodes together.
-          </p>
-        </div>
-        <div className="mode-control">
-          <label htmlFor="overlap-mode">Node overlap mode</label>
-          <select
-            id="overlap-mode"
-            value={mode}
-            onChange={(event) => setMode(event.target.value as OverlapMode)}
-          >
-            <option value="None">None</option>
-            <option value="Revert">Revert</option>
-            <option value="Restrict">Restrict</option>
-          </select>
-        </div>
-      </section>
-
-      <section className="demo-card" aria-label="Interactive diagram examples">
-        <div className="demo-toolbar">
-          <div className="tabs" role="tablist" aria-label="Diagram example">
-            <button
-              className={`tab${activeTab === 'individual' ? ' active' : ''}`}
-              id="individual-tab"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'individual'}
-              aria-controls="diagram-panel"
-              onClick={() => setActiveTab('individual')}
-            >
-              Individual nodes
-            </button>
-            <button
-              className={`tab${activeTab === 'groups' ? ' active' : ''}`}
-              id="groups-tab"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'groups'}
-              aria-controls="diagram-panel"
-              onClick={() => setActiveTab('groups')}
-            >
-              Grouped nodes
-            </button>
-          </div>
-          <span className="mode-indicator"><i /> Mode: {mode}</span>
-        </div>
-
-        <div
-          className="diagram-panel"
-          id="diagram-panel"
-          role="tabpanel"
-          aria-labelledby={activeTab === 'individual' ? 'individual-tab' : 'groups-tab'}
-        >
+      <div className="workspace">
+        <section className="floor" aria-label="Office floor plan">
           <DiagramComponent
-            key={activeTab}
-            id={`overlap-diagram-${activeTab}`}
+            key={plan.version}
+            id="floor-plan"
             ref={diagramRef}
             width="100%"
             height="100%"
-            nodes={nodes}
+            nodes={plan.nodes}
             nodeOverlapMode={mode}
-          />
-        </div>
+            pageSettings={pageSettings}
+            snapSettings={snapSettings}
+            selectedItems={selectedItems}
+            created={fitFloor}
+            positionChange={onPositionChange}
+            historyChange={checkOverlaps}
+          >
+            <Inject services={[UndoRedo]} />
+          </DiagramComponent>
+        </section>
 
-        <footer className="demo-footer">
-          <span className="drag-icon" aria-hidden="true">↔</span>
-          <p>{modeDescriptions[mode]}</p>
-          <span className="interaction-hint">Click and drag a node</span>
-        </footer>
-      </section>
+        <aside className="panel">
+          <fieldset>
+            <legend>Node overlap mode</legend>
+            {MODES.map(({ value, description }) => (
+              <div className="mode" key={value}>
+                <RadioButtonComponent
+                  name="overlap-mode"
+                  label={value}
+                  value={value}
+                  checked={mode === value}
+                  change={() => { setMode(value); setReverted(false); }}
+                />
+                <p>{description}</p>
+              </div>
+            ))}
+          </fieldset>
 
-      <p className="page-note">
-        Overlap prevention applies to interactive dragging. Nodes may still overlap
-        when created, loaded, or repositioned programmatically.
-      </p>
+          <div className="actions">
+            <ButtonComponent onClick={() => { setReverted(false); diagramRef.current?.undo(); }}>Undo</ButtonComponent>
+            <ButtonComponent onClick={() => { setReverted(false); diagramRef.current?.redo(); }}>Redo</ButtonComponent>
+            <ButtonComponent onClick={reset}>Reset layout</ButtonComponent>
+          </div>
+
+          <div className={overlaps.length ? 'status has-overlap' : 'status'} role="status">
+            <strong>
+              {overlaps.length === 0 ? 'No overlaps' : `Overlaps: ${overlaps.length}`}
+            </strong>
+            {overlaps.map((pair) => <span key={pair}>{pair}</span>)}
+            {reverted && <span>The item was returned to its starting position.</span>}
+          </div>
+        </aside>
+      </div>
     </main>
   );
 }
