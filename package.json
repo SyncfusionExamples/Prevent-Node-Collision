@@ -1,5 +1,5 @@
 {
-  "name": "my-app",
+  "name": "prevent-node-collision",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -10,8 +10,10 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@syncfusion/ej2-react-diagrams": "*",
-    "@syncfusion/ej2-tailwind3-theme": "^36.1.1",
+    "@syncfusion/ej2-base": "^36.1.32",
+    "@syncfusion/ej2-react-buttons": "^36.1.32",
+    "@syncfusion/ej2-react-diagrams": "^36.1.32",
+    "@syncfusion/ej2-tailwind3-theme": "^36.1.32",
     "react": "^19.2.7",
     "react-dom": "^19.2.7"
   },
